@@ -1,0 +1,190 @@
+blueprint:
+  name: Verlichting met bewegingssensor, timer en schakelaars
+  description: >
+    Licht aan bij beweging en uit na een vertraging (en als de timer afloopt).
+    Schakelaars toggelen het licht: bij aanzetten start de timer, bij uitzetten
+    wordt hij geannuleerd. Voeg schakelaars toe via hun actie-entiteit
+    (bv. sensor.ikea_somrig_action of event.tuya_knop_action).
+  domain: automation
+  input:
+    motion_sensor:
+      name: Bewegingssensor
+      selector:
+        entity:
+          domain: binary_sensor
+    motion_off_delay:
+      name: Uitschakelvertraging na laatste beweging
+      default:
+        hours: 0
+        minutes: 1
+        seconds: 0
+      selector:
+        duration:
+    light:
+      name: Licht
+      selector:
+        entity:
+          domain: light
+    timer:
+      name: Timer (houdt het licht aan na handmatig inschakelen)
+      selector:
+        entity:
+          domain: timer
+    toggle_switches:
+      name: Schakelaars (toggle)
+      description: Actie-entiteiten van knoppen die het licht togglen.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          domain:
+            - sensor
+            - event
+            - binary_sensor
+    toggle_actions:
+      name: Acties die togglen
+      description: Waarden van de actie, bv. single, on, off, 1_initial_press.
+      default:
+        - single
+        - 'on'
+        - 'off'
+        - 1_initial_press
+      selector:
+        text:
+          multiple: true
+    off_switches:
+      name: Schakelaars (alleen uit)
+      description: Actie-entiteiten van knoppen die het licht uitzetten en de timer annuleren.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          domain:
+            - sensor
+            - event
+            - binary_sensor
+    off_actions:
+      name: Acties die uitzetten
+      default:
+        - 2_initial_press
+      selector:
+        text:
+          multiple: true
+
+mode: restart
+
+variables:
+  toggle_actions: !input toggle_actions
+  off_actions: !input off_actions
+  motion_sensor: !input motion_sensor
+  timer_entity: !input timer
+  light_entity: !input light
+
+triggers:
+  - trigger: state
+    entity_id: !input motion_sensor
+    to: 'on'
+    id: motion_on
+  - trigger: state
+    entity_id: !input motion_sensor
+    to: 'off'
+    for: !input motion_off_delay
+    id: motion_off
+  - trigger: state
+    entity_id: !input toggle_switches
+    id: toggle
+  - trigger: state
+    entity_id: !input off_switches
+    id: switch_off
+  - trigger: event
+    event_type: timer.finished
+    event_data:
+      entity_id: !input timer
+    id: timer_finished
+
+actions:
+  - variables:
+      action_value: >
+        {% set s = trigger.to_state if trigger.to_state is defined else none %}
+        {% if s is none %}
+          {{ none }}
+        {% elif s.attributes.event_type is defined %}
+          {{ s.attributes.event_type }}
+        {% else %}
+          {{ s.state }}
+        {% endif %}
+  - choose:
+      # Uit-knop
+      - conditions:
+          - condition: trigger
+            id: switch_off
+          - condition: template
+            value_template: "{{ action_value | trim in off_actions }}"
+        sequence:
+          - action: light.turn_off
+            target:
+              entity_id: !input light
+          - action: timer.cancel
+            target:
+              entity_id: !input timer
+
+      # Toggle-knop: licht aan -> uit + timer stoppen
+      - conditions:
+          - condition: trigger
+            id: toggle
+          - condition: template
+            value_template: "{{ action_value | trim in toggle_actions }}"
+          - condition: template
+            value_template: "{{ is_state(light_entity, 'on') }}"
+        sequence:
+          - action: light.turn_off
+            target:
+              entity_id: !input light
+          - action: timer.cancel
+            target:
+              entity_id: !input timer
+
+      # Toggle-knop: licht uit -> aan + timer starten
+      - conditions:
+          - condition: trigger
+            id: toggle
+          - condition: template
+            value_template: "{{ action_value | trim in toggle_actions }}"
+        sequence:
+          - action: light.turn_on
+            target:
+              entity_id: !input light
+          - action: timer.start
+            target:
+              entity_id: !input timer
+
+      # Beweging aan
+      - conditions:
+          - condition: trigger
+            id: motion_on
+        sequence:
+          - action: light.turn_on
+            target:
+              entity_id: !input light
+
+      # Beweging uit na vertraging, enkel als timer niet loopt
+      - conditions:
+          - condition: trigger
+            id: motion_off
+          - condition: template
+            value_template: "{{ is_state(timer_entity, 'idle') }}"
+        sequence:
+          - action: light.turn_off
+            target:
+              entity_id: !input light
+
+      # Timer afgelopen en geen beweging
+      - conditions:
+          - condition: trigger
+            id: timer_finished
+          - condition: template
+            value_template: "{{ is_state(motion_sensor, 'off') }}"
+        sequence:
+          - action: light.turn_off
+            target:
+              entity_id: !input light
